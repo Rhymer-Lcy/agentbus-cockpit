@@ -446,19 +446,23 @@ export class LiveDataSource implements DataSource {
   // GET /api/v0/turns/<id>?session=<id>: a queued message's turn. A turn
   // that ended without ever starting (stopped while queued, or refused) did
   // not run the message, and says why when it can. A turn that started is
-  // in the session's list, which shows it.
+  // in the session's list, which shows it. A turn the API reads working has
+  // a runner, whether or not its start is recorded yet: until the turn
+  // starts, the runner gets it ready (in Copy and Sandbox it makes the
+  // session's copy first).
   async queuedTurn(session: string, turn: string): Promise<QueuedTurn> {
     const params = new URLSearchParams({ session });
     const res = await fetch(`${this.baseUrl}/api/v0/turns/${encodeURIComponent(turn)}?${params}`, { headers: this.headers() });
     if (!res.ok) throw new Error(await apiError(res));
     const raw = ((await res.json()) as { turn?: ApiTurn }).turn;
-    if (!raw) return { ended: false, failed: false };
+    if (!raw) return { ended: false, failed: false, working: false };
     const t = withTurnState(raw);
     const ended = turnOver(t.state);
     const started = !!t.started_seq;
     const failed = ended && !started && t.state !== 'completed';
+    const working = !ended && t.state === 'working';
     const why = t.error || (t.state === 'canceled' ? 'stopped before it started' : `the turn ${stateWordOf(t.state)}`);
-    return { ended, failed, why: failed ? why : undefined };
+    return { ended, failed, working, why: failed ? why : undefined };
   }
 
   // GET /api/v0/turns/<id>?session=<id>: the whole prompt and reply of one

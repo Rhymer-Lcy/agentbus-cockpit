@@ -408,6 +408,10 @@ export interface Pending {
   cancelling?: 'cancel' | 'edit';
   // Why a Cancel or Edit did not take, in plain words or the API's.
   cancelError?: string;
+  // A runner has its turn (QueuedTurn.working), which the session's turns do
+  // not list yet. Once set it stays: a turn a runner has started never waits
+  // for a runner again.
+  starting?: boolean;
 }
 
 // An asked session's title is cut to this many characters on its line; the
@@ -1329,9 +1333,16 @@ export const ConvoColumn: React.FC<ConvoColumnProps> = ({
   };
 
   // A queued message whose turn ends without starting (refused, stopped)
-  // shows as failed, with why.
+  // shows as failed, with why. A message whose turn a runner has taken shows
+  // as starting until the session's turns list it: in Copy and Sandbox the
+  // runner makes the copy first, which takes minutes on a large folder. Such
+  // a turn never goes back to the queue (a lost one fails with runner_lost),
+  // so the line never goes back to waiting.
   const sessionId = session.id;
   const waiting = pending.filter((p) => p.state === 'submitted' && p.turn).map((p) => p.turn!).join(',');
+  // The messages as now, for the poll to change a row only when it differs.
+  const pendingNow = useRef(pending);
+  pendingNow.current = pending;
   useEffect(() => {
     if (!queuedTurn || waiting === '') return;
     let active = true;
@@ -1342,6 +1353,8 @@ export const ConvoColumn: React.FC<ConvoColumnProps> = ({
           if (!active) return;
           if (st.ended && st.failed)
             setPending((list) => list.map((x) => (x.turn === turn && x.state === 'submitted' ? { ...x, state: 'failed', error: st.why } : x)));
+          else if (st.working && pendingNow.current.some((x) => x.turn === turn && x.state === 'submitted' && !x.starting))
+            setPending((list) => list.map((x) => (x.turn === turn && x.state === 'submitted' ? { ...x, starting: true } : x)));
         } catch {
           // A read that fails is tried again on the next tick.
         }
@@ -1421,11 +1434,15 @@ export const ConvoColumn: React.FC<ConvoColumnProps> = ({
             {p.state === 'sending'
               ? STATE.sending
               : p.state === 'submitted'
-                ? p.ahead
-                  ? `${STATE.submitted} · runs after ${p.ahead === 1 ? 'the working turn' : `${p.ahead} turns`}`
-                  : p.queuedAt !== undefined && steadyNow() - p.queuedAt < RUNNER_WAIT_MS
-                    ? `${STATE.waiting} for ${p.agent === SHELL_HARNESS ? 'the command' : 'the agent'}`
-                    : `${STATE.submitted} · waiting for a runner`
+                ? p.starting
+                  ? modeOf(session) === 'direct'
+                    ? STATE.starting
+                    : `${STATE.starting} · getting the copy ready`
+                  : p.ahead
+                    ? `${STATE.submitted} · runs after ${p.ahead === 1 ? 'the working turn' : `${p.ahead} turns`}`
+                    : p.queuedAt !== undefined && steadyNow() - p.queuedAt < RUNNER_WAIT_MS
+                      ? `${STATE.waiting} for ${p.agent === SHELL_HARNESS ? 'the command' : 'the agent'}`
+                      : `${STATE.submitted} · waiting for a runner`
                 : `${STATE.waiting} for ${p.agent === SHELL_HARNESS ? 'the command' : 'the agent'}`}
           </span>
           {p.state === 'submitted' && p.turn && onCancelQueued && !p.byOthers && (
