@@ -34,7 +34,7 @@ import { askedWork } from './data/askedWork';
 import { turnAtWork } from './data/turnState';
 import { refreshNow } from './utils/useNow';
 import { versionLabel } from './utils/format';
-import { QueueSource } from './data/jobs';
+import { QueueSource, takenNotStarted } from './data/jobs';
 import { useQueue } from './data/useJobs';
 import { useCommands } from './data/commands';
 import { addRun } from './data/shell';
@@ -426,10 +426,13 @@ export const App: React.FC<AppProps> = ({ dataSource: propDataSource, sourceLabe
   }, [allSessions, sessions, queueView]);
   const taskOfWorkspace = useMemo(() => workspaceTasks(allSessions ?? []), [allSessions]);
   // The shown session's queued turns, from the turn list already read every
-  // POLL_MS (queued ones come first): whoever asked for them. The list carries
-  // no prompt, so each turn's text is read once, as any turn's text is.
+  // POLL_MS (queued ones come first): whoever asked for them, with any a runner
+  // has taken but not started. The list carries no prompt, so each turn's text
+  // is read once, as any turn's text is.
   const [queuedTexts, setQueuedTexts] = useState<Record<string, string>>({});
-  const queuedAsked = (queueView && shownId ? queueView.ofSession(shownId) : []).filter((t) => t.state === 'submitted');
+  const queuedAsked = (queueView && shownId ? queueView.ofSession(shownId) : []).filter(
+    (t) => t.state === 'submitted' || takenNotStarted(t)
+  );
   const queuedIds = queuedAsked.map((t) => t.id).join(',');
   const queuedRead = useRef<Set<string>>(new Set());
   // The effect also runs on every refresh of the queue (queueView is new on
@@ -447,7 +450,15 @@ export const App: React.FC<AppProps> = ({ dataSource: propDataSource, sourceLabe
     }
   }, [dataSource, shownId, queuedIds, queueView]);
   const queuedRows: QueuedRow[] | undefined = queueView
-    ? queuedAsked.map((t) => ({ id: t.id, key: t.idempotency_key, agent: t.agent_id ?? t.agent, ahead: t.ahead, prompt: queuedTexts[t.id], byOthers: !!t.origin }))
+    ? queuedAsked.map((t) => ({
+        id: t.id,
+        key: t.idempotency_key,
+        agent: t.agent_id ?? t.agent,
+        ahead: t.ahead,
+        prompt: queuedTexts[t.id],
+        byOthers: !!t.origin,
+        starting: takenNotStarted(t) || undefined,
+      }))
     : undefined;
   const loading = allSessions === null;
   // A session's title, from the sessions the cockpit holds (GET /sessions).

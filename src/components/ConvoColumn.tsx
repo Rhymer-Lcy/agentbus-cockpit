@@ -478,6 +478,9 @@ export interface QueuedRow {
   // Asked by AgentBus (a delivered result) or another agent, not the person:
   // it shows in the queue, and the person may not edit or cancel it.
   byOthers?: boolean;
+  // A runner has taken it and is getting it ready (the list reads it working
+  // with no start), as Pending.starting.
+  starting?: boolean;
 }
 
 // An update of a session's pending messages.
@@ -1082,6 +1085,7 @@ export const ConvoColumn: React.FC<ConvoColumnProps> = ({
       turnsAtSend: turnCount,
       state: 'submitted',
       ahead: q.ahead,
+      starting: q.starting,
       turn: q.id,
       agent: q.agent,
       fromRecord: true,
@@ -1091,6 +1095,7 @@ export const ConvoColumn: React.FC<ConvoColumnProps> = ({
     });
   }
   const aheadOf = new Map((queuedTurns ?? []).map((q) => [q.id, q.ahead]));
+  const startingOf = new Set((queuedTurns ?? []).flatMap((q) => (q.starting ? [q.id] : [])));
   // A message the browser marked failed (the service took it but its answer
   // did not come back) that the record lists as queued by its key is that
   // queued turn: it shows as queued, with the turn's id and place in line,
@@ -1102,8 +1107,11 @@ export const ConvoColumn: React.FC<ConvoColumnProps> = ({
   // does not list yet (just sent, or failed) goes at the end.
   const asOwn = (p: Pending): Pending => {
     const q = p.state === 'failed' && !p.turn ? queuedByKey.get(p.key) : undefined;
-    if (q && !session.turnsList.some((t) => t.id === q.id)) return { ...p, state: 'submitted', turn: q.id, ahead: q.ahead, error: undefined, queuedAt: undefined };
-    return p.state === 'submitted' && p.turn && aheadOf.has(p.turn) ? { ...p, ahead: aheadOf.get(p.turn) } : p;
+    if (q && !session.turnsList.some((t) => t.id === q.id))
+      return { ...p, state: 'submitted', turn: q.id, ahead: q.ahead, starting: q.starting, error: undefined, queuedAt: undefined };
+    return p.state === 'submitted' && p.turn && aheadOf.has(p.turn)
+      ? { ...p, ahead: aheadOf.get(p.turn), starting: p.starting || startingOf.has(p.turn) || undefined }
+      : p;
   };
   const ownByTurn = new Map<string, Pending>();
   for (const p of pending) {

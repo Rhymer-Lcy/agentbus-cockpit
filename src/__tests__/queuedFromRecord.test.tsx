@@ -98,6 +98,31 @@ describe('queued turns from the record', () => {
     r.unmount();
   });
 
+  it('through the app: a turn of the shown session that a runner has taken but not started stays in the queue, starting', async () => {
+    vi.useFakeTimers();
+    const lr = liveReplay(
+      [
+        ev({ session: 'p', kind: 'session.registered', agent: 'claude', folder: '/w' }),
+        ev({ session: 'p', kind: 'turn.started', turn: 'T1', exchange: 'x1', text: 'first', agent: 'claude', agent_id: 'claude', folder: '/w' }),
+        ev({ session: 'p', kind: 'model.requested', turn: 'T1', exchange: 'x1' }),
+        ev({ session: 'p', kind: 'model.responded', turn: 'T1', exchange: 'x1', status: 200, text: 'done' }),
+        ev({ session: 'p', kind: 'run.ended', turn: 'T1' }),
+      ],
+      { listAgents: async () => SAVED, getTurnText: async () => ({ prompt: 'asked by another agent' }) }
+    );
+    // The list shows a turn that has not started: queued, then taken by a
+    // runner that makes the copy (working, no start recorded).
+    const asked: ApiTurn = { id: 'Tq', session: 'p', agent: 'claude', agent_id: 'claude', folder: '/w', state: 'submitted', ahead: 1, asked: '2026-12-01T10:00:00Z', origin: { kind: 'asked', session: 'o', turn: 'To' } };
+    let list: ApiTurn[] = [asked];
+    const queue: QueueSource = { address: 'http://cockpit.test', pollMs: 10, listTurns: async () => list, stop: async () => {} };
+    const r = await render(<App dataSource={lr.source} queue={queue} />);
+    await untilAdvanced(() => shownSession(r.container) === 'p' && rows(r.container).length === 1, 'the queued turn', queue.pollMs!);
+    list = [{ ...asked, state: 'working', ahead: undefined, started_seq: 0 }];
+    await untilAdvanced(() => rows(r.container)[0]?.querySelector('.tb-state')?.textContent?.startsWith('starting') === true, 'the turn starting', queue.pollMs!);
+    expect(prompts(r.container)).toEqual(['asked by another agent']);
+    r.unmount();
+  });
+
   // Two sessions, p shown, q with a queued turn of its own.
   const twoSessions = (extra: Record<string, unknown> = {}) => {
     const one = (s: string): CockpitEvent[] => [

@@ -1687,6 +1687,43 @@ describe('The prompt box', () => {
       expect(state()).toBe('starting · getting the copy ready');
       r.unmount();
     });
+
+    // A service whose turn list shows a turn a runner has taken but not
+    // started (staysup/agentbus#333): working, with no start recorded.
+    const listsTaken = (svc: ReturnType<typeof fakeService>, taken: () => Record<string, unknown> | undefined) => {
+      const inner = svc.fn.getMockImplementation()!;
+      svc.fn.mockImplementation(async (input: string, init?: RequestInit) => {
+        const url = new URL(input);
+        const t = taken();
+        if (t && url.pathname === '/api/v0/turns' && (init?.method ?? 'GET') === 'GET' && !url.searchParams.has('before')) {
+          const shown = url.searchParams.get('session');
+          if (shown === null || shown === 's1') {
+            const page = (await (await inner(input, init)).json()) as { turns: unknown[] };
+            return json({ ...page, turns: [{ session: 's1', agent: 'shell', folder: '', state: 'working', started_seq: 0, ...t }, ...page.turns] });
+          }
+        }
+        if (t && url.pathname === `/api/v0/turns/${t.id}`)
+          return json({ store: 'st_1', seq: 1, turn: { session: 's1', agent: 'shell', folder: '', prompt: 'echo hi', state: 'working', started_seq: 0, ...t } });
+        return inner(input, init);
+      });
+      return svc;
+    };
+
+    it('a session opened while a runner gets a turn ready does not show that turn as one that started', async () => {
+      vi.useFakeTimers();
+      const svc = listsTaken(
+        fakeService({ sessions: [row('s1', { resumable: true, mode: 'copy' })], events: { s1: oneTurn('s1', 'first') } }),
+        () => ({ id: 't_q', idempotency_key: 'k_q' })
+      );
+      const r = await mount(svc);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3500);
+      });
+      // The session is on screen with its one turn, and only that one.
+      expect(r.container.querySelector('#convo')?.textContent).toContain('first');
+      expect(r.container.querySelector('[data-turn="t_q"]')).toBeNull();
+      r.unmount();
+    });
   });
 
   describe('a message still queued', () => {

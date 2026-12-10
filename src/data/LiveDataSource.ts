@@ -46,7 +46,7 @@ import {
 import { FolderInfo } from './folders';
 import { Compaction, Policy, SettingsInfo, Versioned } from './settings';
 import { COMMAND_KINDS, shellRun } from './shell';
-import { ApiTurn } from './jobs';
+import { ApiTurn, takenNotStarted } from './jobs';
 import { extractCleanPrompt, turnDetail, turnOrigin } from './turns';
 import { stateWordOf, turnOver, turnState, withTurnState } from './turnState';
 
@@ -106,10 +106,11 @@ interface KeptTurns {
   next: number | null;
 }
 
-// A page's rows without the turns still submitted, each state under its A2A
-// name.
+// A page's rows without the turns that have not started (still submitted, or
+// taken by a runner that is getting them ready), each state under its A2A
+// name. A turn that ended without starting stays: it shows where it was asked.
 function started(rows: ApiTurn[] | undefined): ApiTurn[] {
-  return (rows ?? []).map(withTurnState).filter((t) => t.state !== 'submitted');
+  return (rows ?? []).map(withTurnState).filter((t) => t.state !== 'submitted' && !takenNotStarted(t));
 }
 
 function turnRow(t: ApiTurn, n: number): Turn {
