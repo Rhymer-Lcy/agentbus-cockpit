@@ -1068,10 +1068,36 @@ export const ConvoColumn: React.FC<ConvoColumnProps> = ({
   // hold only the newest pages, so its length is not the count. A message
   // keeps the count it was sent at (turnsAtSend).
   const turnCount = turnTotal(session.turnsList);
+  // A turn only the record has, which the list showed starting, keeps its row
+  // until the session lists the turn, as the person's own message does
+  // (Pending.starting): the next list may leave it out (its start is recorded)
+  // before the session's turns list it. The session then lists every such turn,
+  // started or ended before it started, so no row is left behind.
+  const [startedRows, setStartedRows] = useState<Record<string, QueuedRow & { session: string }>>({});
+  const startingRows = (queuedTurns ?? []).filter((q) => q.starting);
+  const startingSig = startingRows.map((q) => `${q.id}:${q.prompt === undefined ? 0 : 1}`).join(',');
+  useEffect(() => {
+    if (startingSig === '') return;
+    setStartedRows((m) => {
+      let next = m;
+      for (const q of startingRows)
+        if (!m[q.id] || (m[q.id].prompt === undefined && q.prompt !== undefined)) next = { ...next, [q.id]: { ...q, session: session.id } };
+      return next;
+    });
+  }, [startingSig, session.id]);
+  const listedIds = session.turnsList.map((t) => t.id).join('\n');
+  useEffect(() => {
+    const listed = new Set(listedIds.split('\n'));
+    setStartedRows((m) => (Object.keys(m).some((id) => listed.has(id)) ? Object.fromEntries(Object.entries(m).filter(([id]) => !listed.has(id))) : m));
+  }, [listedIds]);
+  const recordSource: QueuedRow[] = [
+    ...(queuedTurns ?? []),
+    ...Object.values(startedRows).filter((q) => q.session === session.id && !(queuedTurns ?? []).some((x) => x.id === q.id)),
+  ];
   const recordRows: Pending[] = [];
   const ownTurn = new Set(pending.flatMap((p) => (p.turn ? [p.turn] : [])));
   const ownKey = new Set(pending.map((p) => p.key));
-  for (const q of queuedTurns ?? []) {
+  for (const q of recordSource) {
     if (ownTurn.has(q.id) || (q.key && ownKey.has(q.key)) || session.turnsList.some((t) => t.id === q.id) || recordUi[q.id]?.gone) continue;
     recordRows.push({
       key: `turn:${q.id}`,
@@ -1130,7 +1156,7 @@ export const ConvoColumn: React.FC<ConvoColumnProps> = ({
   const recordById = new Map(recordRows.map((r) => [r.turn!, r]));
   const inQueue = new Set<Pending>();
   const queueOrder: Pending[] = [];
-  for (const q of queuedTurns ?? []) {
+  for (const q of recordSource) {
     const row = ownByTurn.get(q.id) ?? recordById.get(q.id);
     if (row && !inQueue.has(row)) {
       inQueue.add(row);

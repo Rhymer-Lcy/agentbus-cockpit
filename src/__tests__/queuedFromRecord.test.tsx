@@ -60,6 +60,36 @@ describe('queued turns from the record', () => {
     r.unmount();
   });
 
+  it('a turn only the record has keeps its starting row when the list drops it, until the session lists its turn', async () => {
+    // Sent from elsewhere, or before a reload: the list is all the column knows of it.
+    const At: React.FC<{ queued: QueuedRow[]; s?: SessionDetail }> = ({ queued, s = session }) => (
+      <ConvoColumn session={s} selectedTurn={null} onSelectTurn={() => {}} agents={SAVED} onSend={async () => undefined} pending={[]} onPending={() => {}} queuedTurns={queued} keyed />
+    );
+    const state = (c: HTMLElement) => rows(c)[0]?.querySelector('.tb-state')?.textContent;
+    const r = await render(<At queued={[{ id: 't_else', prompt: 'from my phone', starting: true }]} />);
+    expect(state(r.container)).toMatch(/^starting/);
+    // Its start is recorded, so the list leaves it out; the session's turns have
+    // not been read again yet.
+    await act(async () => {
+      r.root.render(<At queued={[]} />);
+    });
+    expect(prompts(r.container)).toEqual(['from my phone']);
+    expect(state(r.container)).toMatch(/^starting/);
+    // Another session shown meanwhile does not get the row.
+    await act(async () => {
+      r.root.render(<At queued={[]} s={{ ...session, id: 'q' }} />);
+    });
+    expect(rows(r.container)).toEqual([]);
+    // The session lists the turn: the row gives way to it.
+    const listed = withTurns([turnRow('t_else', 1, { startedAt: '2026-12-01T07:00:00Z', startedSeq: 3, modelCalls: 1, state: 'working', stopped: undefined })]);
+    await act(async () => {
+      r.root.render(<At queued={[]} s={listed} />);
+    });
+    expect(rows(r.container)).toEqual([]);
+    expect(r.container.querySelectorAll('.tb:not(.pending)').length).toBe(1);
+    r.unmount();
+  });
+
   it('a just-sent message is shown once: it is the record’s turn once the list has it', async () => {
     const mine: Pending = { key: 'k1', prompt: 'make it blue', turnsAtSend: 0, state: 'submitted', turn: 't_mine', ahead: 1 };
     // Before the list has it: the browser's own row only.
