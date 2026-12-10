@@ -179,7 +179,7 @@ describe('queued turns from the record', () => {
       await click(r.container.querySelector('#sessions [data-session="p"]'));
       const state = () => rows(r.container)[0]?.querySelector('.tb-state')?.textContent ?? '';
       await wait(() => shownSession(r.container) === 'p' && state().startsWith('starting'), 'the turn starting');
-      return { r, box, state };
+      return { r, box, state, lr };
     };
 
     it('started, with a turn asked after it still queued: it stays first', async () => {
@@ -195,10 +195,25 @@ describe('queued turns from the record', () => {
       r.unmount();
     });
 
-    it('stopped before it started: the row goes', async () => {
+    it('stopped before it started: the row goes, and the session’s turns are read again for its record', async () => {
+      vi.useFakeTimers();
+      const { r, box, lr } = await startingIn();
+      const reads = vi.spyOn(lr.source, 'getTurns');
+      box.list = [{ ...asked, state: 'canceled', started_seq: 0 }];
+      await wait(() => rows(r.container).length === 0, 'the row gone');
+      await wait(() => reads.mock.calls.some(([id]) => id === 'p'), 'the session read again');
+      r.unmount();
+    });
+
+    it('started and ended before the session lists it: no row is left', async () => {
       vi.useFakeTimers();
       const { r, box } = await startingIn();
-      box.list = [{ ...asked, state: 'canceled', started_seq: 0 }];
+      box.list = [{ ...asked, started_seq: 7 }];
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30);
+      });
+      expect(rows(r.container).length).toBe(1);
+      box.list = [{ ...asked, state: 'completed', started_seq: 7 }];
       await wait(() => rows(r.container).length === 0, 'the row gone');
       r.unmount();
     });
