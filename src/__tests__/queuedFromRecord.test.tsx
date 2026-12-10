@@ -60,68 +60,6 @@ describe('queued turns from the record', () => {
     r.unmount();
   });
 
-  it('a turn only the record has keeps its starting row when the list drops it, until the session lists its turn', async () => {
-    // Sent from elsewhere, or before a reload: the list is all the column knows of it.
-    const At: React.FC<{ queued: QueuedRow[]; s?: SessionDetail }> = ({ queued, s = session }) => (
-      <ConvoColumn session={s} selectedTurn={null} onSelectTurn={() => {}} agents={SAVED} onSend={async () => undefined} pending={[]} onPending={() => {}} queuedTurns={queued} keyed />
-    );
-    const state = (c: HTMLElement) => rows(c)[0]?.querySelector('.tb-state')?.textContent;
-    const r = await render(<At queued={[{ id: 't_else', prompt: 'from my phone', starting: true }]} />);
-    expect(state(r.container)).toMatch(/^starting/);
-    // Its start is recorded, so the list leaves it out; the session's turns have
-    // not been read again yet.
-    await act(async () => {
-      r.root.render(<At queued={[]} />);
-    });
-    expect(prompts(r.container)).toEqual(['from my phone']);
-    expect(state(r.container)).toMatch(/^starting/);
-    // Another session shown meanwhile does not get the row.
-    await act(async () => {
-      r.root.render(<At queued={[]} s={{ ...session, id: 'q' }} />);
-    });
-    expect(rows(r.container)).toEqual([]);
-    // The session lists the turn: the row gives way to it.
-    const listed = withTurns([turnRow('t_else', 1, { startedAt: '2026-12-01T07:00:00Z', startedSeq: 3, modelCalls: 1, state: 'working', stopped: undefined })]);
-    await act(async () => {
-      r.root.render(<At queued={[]} s={listed} />);
-    });
-    expect(rows(r.container)).toEqual([]);
-    expect(r.container.querySelectorAll('.tb:not(.pending)').length).toBe(1);
-    r.unmount();
-  });
-
-  it('a starting turn from the record keeps its place ahead of the queued ones when the list drops it', async () => {
-    const At: React.FC<{ queued: QueuedRow[] }> = ({ queued }) => (
-      <ConvoColumn session={session} selectedTurn={null} onSelectTurn={() => {}} agents={SAVED} onSend={async () => undefined} pending={[]} onPending={() => {}} queuedTurns={queued} keyed />
-    );
-    const b = { id: 't_b', prompt: 'second', ahead: 1 };
-    const r = await render(<At queued={[{ id: 't_a', prompt: 'first', starting: true }, b]} />);
-    expect(prompts(r.container)).toEqual(['first', 'second']);
-    await act(async () => {
-      r.root.render(<At queued={[b]} />);
-    });
-    expect(prompts(r.container)).toEqual(['first', 'second']);
-    r.unmount();
-  });
-
-  it('a failed send the list showed starting, found by its key, stays that turn when the list drops it', async () => {
-    const failed: Pending = { key: 'k9', prompt: 'my words', turnsAtSend: 0, state: 'failed', error: 'the answer did not come back' };
-    const At: React.FC<{ queued: QueuedRow[] }> = ({ queued }) => (
-      <ConvoColumn session={session} selectedTurn={null} onSelectTurn={() => {}} agents={SAVED} onSend={async () => undefined} pending={[failed]} onPending={() => {}} queuedTurns={queued} onCancelQueued={async () => 'stopping'} keyed />
-    );
-    const state = (c: HTMLElement) => rows(c)[0]?.querySelector('.tb-state')?.textContent;
-    const r = await render(<At queued={[{ id: 't_k9', key: 'k9', starting: true }]} />);
-    expect(state(r.container)).toMatch(/^starting/);
-    await act(async () => {
-      r.root.render(<At queued={[]} />);
-    });
-    expect(prompts(r.container)).toEqual(['my words']);
-    expect(state(r.container)).toMatch(/^starting/);
-    expect(r.container.querySelector('.tb.pending.failed')).toBeNull();
-    expect(rows(r.container)[0].querySelector('.pend-cancel')).not.toBeNull();
-    r.unmount();
-  });
-
   it('a just-sent message is shown once: it is the record’s turn once the list has it', async () => {
     const mine: Pending = { key: 'k1', prompt: 'make it blue', turnsAtSend: 0, state: 'submitted', turn: 't_mine', ahead: 1 };
     // Before the list has it: the browser's own row only.
@@ -225,6 +163,73 @@ describe('queued turns from the record', () => {
   };
   // The queue is read every pollMs (10) of the test's clock.
   const wait = (ok: () => boolean, what: string) => untilAdvanced(ok, what, 10);
+
+  // A turn the list showed starting, asked from elsewhere, once the list reads
+  // it otherwise. The session's turns are read again only on its events, so the
+  // app decides from the list: started, the row stays until the session lists
+  // the turn; ended before it started, the row goes.
+  describe('through the app: a turn the list showed starting, after the list moves on', () => {
+    const asked: ApiTurn = { id: 'Tz', session: 'p', agent: 'claude', agent_id: 'claude', folder: '/w', state: 'working', started_seq: 0, asked: '2026-12-01T10:00:00Z', origin: { kind: 'asked', session: 'o', turn: 'To' } };
+    const startingIn = async (also: ApiTurn[] = []) => {
+      const lr = twoSessions({ getTurnText: async (_s: string, id: string) => ({ prompt: id === 'Tz' ? 'asked by another agent' : `text of ${id}` }) });
+      const box = { list: [asked, ...also] as ApiTurn[] };
+      const queue: QueueSource = { address: 'http://cockpit.test', pollMs: 10, listTurns: async () => box.list, stop: async () => {} };
+      const r = await render(<App dataSource={lr.source} queue={queue} />);
+      await wait(() => !!r.container.querySelector('#sessions [data-session="p"]'), 'the session row');
+      await click(r.container.querySelector('#sessions [data-session="p"]'));
+      const state = () => rows(r.container)[0]?.querySelector('.tb-state')?.textContent ?? '';
+      await wait(() => shownSession(r.container) === 'p' && state().startsWith('starting'), 'the turn starting');
+      return { r, box, state };
+    };
+
+    it('started, with a turn asked after it still queued: it stays first', async () => {
+      vi.useFakeTimers();
+      const later: ApiTurn = { id: 'Ty', session: 'p', agent: 'claude', agent_id: 'claude', folder: '/w', state: 'submitted', ahead: 1, asked: '2026-12-01T10:01:00Z' };
+      const { r, box } = await startingIn([later]);
+      await wait(() => prompts(r.container).length === 2, 'both rows');
+      box.list = [later, { ...asked, started_seq: 7 }];
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      expect(prompts(r.container)).toEqual(['asked by another agent', 'text of Ty']);
+      r.unmount();
+    });
+
+    it('stopped before it started: the row goes', async () => {
+      vi.useFakeTimers();
+      const { r, box } = await startingIn();
+      box.list = [{ ...asked, state: 'canceled', started_seq: 0 }];
+      await wait(() => rows(r.container).length === 0, 'the row gone');
+      r.unmount();
+    });
+
+    it('started, before the session lists it: the row stays, starting', async () => {
+      vi.useFakeTimers();
+      const { r, box, state } = await startingIn();
+      box.list = [{ ...asked, started_seq: 7 }];
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      expect(prompts(r.container)).toEqual(['asked by another agent']);
+      expect(state()).toMatch(/^starting/);
+      r.unmount();
+    });
+
+    it('started, and the person looks at another session and back: the row is still there', async () => {
+      vi.useFakeTimers();
+      const { r, box, state } = await startingIn();
+      box.list = [{ ...asked, started_seq: 7 }];
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30);
+      });
+      await click(r.container.querySelector('#sessions [data-session="q"]'));
+      await wait(() => shownSession(r.container) === 'q', 'q shown');
+      await click(r.container.querySelector('#sessions [data-session="p"]'));
+      await wait(() => shownSession(r.container) === 'p' && rows(r.container).length > 0, 'p with the row');
+      expect(state()).toMatch(/^starting/);
+      r.unmount();
+    });
+  });
 
   it('while another session loads, the conversation on screen shows only its own queued turns, and Cancel and the prompt read stay with it', async () => {
     vi.useFakeTimers();

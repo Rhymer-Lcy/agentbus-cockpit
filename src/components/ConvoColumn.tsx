@@ -1089,38 +1089,10 @@ export const ConvoColumn: React.FC<ConvoColumnProps> = ({
   // hold only the newest pages, so its length is not the count. A message
   // keeps the count it was sent at (turnsAtSend).
   const turnCount = turnTotal(session.turnsList);
-  // A turn only the record has, which the list showed starting, keeps its row
-  // until the session lists the turn, as the person's own message does
-  // (Pending.starting): the next list may leave it out (its start is recorded)
-  // before the session's turns list it. The session then lists every such turn,
-  // started or ended before it started, so no row is left behind.
-  const [startedRows, setStartedRows] = useState<Record<string, QueuedRow & { session: string }>>({});
-  const startingRows = (queuedTurns ?? []).filter((q) => q.starting);
-  const startingSig = startingRows.map((q) => `${q.id}:${q.prompt === undefined ? 0 : 1}`).join(',');
-  useEffect(() => {
-    if (startingSig === '') return;
-    setStartedRows((m) => {
-      let next = m;
-      for (const q of startingRows)
-        if (!m[q.id] || (m[q.id].prompt === undefined && q.prompt !== undefined)) next = { ...next, [q.id]: { ...q, session: session.id } };
-      return next;
-    });
-  }, [startingSig, session.id]);
-  const listedIds = session.turnsList.map((t) => t.id).join('\n');
-  useEffect(() => {
-    const listed = new Set(listedIds.split('\n'));
-    setStartedRows((m) => (Object.keys(m).some((id) => listed.has(id)) ? Object.fromEntries(Object.entries(m).filter(([id]) => !listed.has(id))) : m));
-  }, [listedIds]);
-  // A kept row goes first: the session runs one turn at a time, so the turn a
-  // runner took is ahead of those still waiting.
-  const recordSource: QueuedRow[] = [
-    ...Object.values(startedRows).filter((q) => q.session === session.id && !(queuedTurns ?? []).some((x) => x.id === q.id)),
-    ...(queuedTurns ?? []),
-  ];
   const recordRows: Pending[] = [];
   const ownTurn = new Set(pending.flatMap((p) => (p.turn ? [p.turn] : [])));
   const ownKey = new Set(pending.map((p) => p.key));
-  for (const q of recordSource) {
+  for (const q of queuedTurns ?? []) {
     if (ownTurn.has(q.id) || (q.key && ownKey.has(q.key)) || session.turnsList.some((t) => t.id === q.id) || recordUi[q.id]?.gone) continue;
     recordRows.push({
       key: `turn:${q.id}`,
@@ -1154,7 +1126,7 @@ export const ConvoColumn: React.FC<ConvoColumnProps> = ({
   // did not come back) that the record lists as queued by its key is that
   // queued turn: it shows as queued, with the turn's id and place in line,
   // and keeps its own prompt. Cancel works on it; sending it again would not.
-  const queuedByKey = new Map(recordSource.flatMap((q) => (q.key ? [[q.key, q] as const] : [])));
+  const queuedByKey = new Map((queuedTurns ?? []).flatMap((q) => (q.key ? [[q.key, q] as const] : [])));
   // One queue, in the record's order (asked time, as the turn list gives it):
   // each queued turn once, whoever asked for it. The person's own message for a
   // turn is the same row, kept as the browser holds it. A message the record
@@ -1172,14 +1144,14 @@ export const ConvoColumn: React.FC<ConvoColumnProps> = ({
     const m = asOwn(p);
     if (m.turn && aheadOf.has(m.turn)) ownByTurn.set(m.turn, m);
     else if (p.state !== 'failed' || !p.turn) {
-      const q = recordSource.find((x) => x.key && x.key === p.key);
+      const q = (queuedTurns ?? []).find((x) => x.key && x.key === p.key);
       if (q) ownByTurn.set(q.id, m);
     }
   }
   const recordById = new Map(recordRows.map((r) => [r.turn!, r]));
   const inQueue = new Set<Pending>();
   const queueOrder: Pending[] = [];
-  for (const q of recordSource) {
+  for (const q of queuedTurns ?? []) {
     const row = ownByTurn.get(q.id) ?? recordById.get(q.id);
     if (row && !inQueue.has(row)) {
       inQueue.add(row);

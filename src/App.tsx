@@ -35,7 +35,7 @@ import { runningAsks, startedByPerson, workTree } from './data/tree';
 import { turnAtWork } from './data/turnState';
 import { refreshNow } from './utils/useNow';
 import { versionLabel } from './utils/format';
-import { QueueSource, takenNotStarted } from './data/jobs';
+import { ApiTurn, QueueSource, takenNotStarted } from './data/jobs';
 import { useQueue } from './data/useJobs';
 import { useCommands } from './data/commands';
 import { addRun } from './data/shell';
@@ -443,8 +443,26 @@ export const App: React.FC<AppProps> = ({ dataSource: propDataSource, sourceLabe
   // has taken but not started. The list carries no prompt, so each turn's text
   // is read once, as any turn's text is.
   const [queuedTexts, setQueuedTexts] = useState<Record<string, string>>({});
+  // A turn the list showed taken but not started keeps its row once the list
+  // reads it started, until the shown session lists the turn: the session's
+  // turns are read again only on its events, so for a moment the list can be
+  // ahead of them. One that ended before it started has no turn to wait for,
+  // and its row goes. The app keeps this from the list, not the conversation,
+  // so it holds across a switch to another session and back.
+  const sawTaken = useRef<Set<string>>(new Set());
+  for (const t of queueView?.turns ?? []) if (takenNotStarted(t)) sawTaken.current.add(t.id);
+  const shownTurns = new Set((shown?.session.turnsList ?? []).map((t) => t.id));
+  const startedAhead = (t: ApiTurn) => !!t.started_seq && sawTaken.current.has(t.id) && !shownTurns.has(t.id);
+  useEffect(() => {
+    if (!queueView) return;
+    const listed = new Map(queueView.turns.map((t) => [t.id, t]));
+    for (const id of [...sawTaken.current]) {
+      const t = listed.get(id);
+      if (!t || (!t.started_seq && !takenNotStarted(t))) sawTaken.current.delete(id);
+    }
+  }, [queueView]);
   const queuedAsked = (queueView && shownId ? queueView.ofSession(shownId) : []).filter(
-    (t) => t.state === 'submitted' || takenNotStarted(t)
+    (t) => t.state === 'submitted' || takenNotStarted(t) || startedAhead(t)
   );
   const queuedIds = queuedAsked.map((t) => t.id).join(',');
   const queuedRead = useRef<Set<string>>(new Set());
@@ -470,7 +488,7 @@ export const App: React.FC<AppProps> = ({ dataSource: propDataSource, sourceLabe
         ahead: t.ahead,
         prompt: queuedTexts[t.id],
         byOthers: !!t.origin,
-        starting: takenNotStarted(t) || undefined,
+        starting: takenNotStarted(t) || startedAhead(t) || undefined,
       }))
     : undefined;
   const loading = allSessions === null;
