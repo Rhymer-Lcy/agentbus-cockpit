@@ -1096,6 +1096,16 @@ export const ConvoColumn: React.FC<ConvoColumnProps> = ({
   }
   const aheadOf = new Map((queuedTurns ?? []).map((q) => [q.id, q.ahead]));
   const startingOf = new Set((queuedTurns ?? []).flatMap((q) => (q.starting ? [q.id] : [])));
+  // A message whose turn the list shows starting keeps it, as when the queued
+  // turn's own read says so (Pending.starting): the next list may already leave
+  // the turn out (its start is recorded) before the session's turns list it.
+  const startingIds = [...startingOf].join(',');
+  useEffect(() => {
+    if (startingIds === '') return;
+    const ids = new Set(startingIds.split(','));
+    const marks = (x: Pending) => x.state === 'submitted' && !!x.turn && ids.has(x.turn) && !x.starting;
+    if (pending.some(marks)) setPending((list) => list.map((x) => (marks(x) ? { ...x, starting: true } : x)));
+  }, [startingIds, pending]);
   // A message the browser marked failed (the service took it but its answer
   // did not come back) that the record lists as queued by its key is that
   // queued turn: it shows as queued, with the turn's id and place in line,
