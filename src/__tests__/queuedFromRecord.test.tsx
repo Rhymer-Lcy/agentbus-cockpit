@@ -90,6 +90,38 @@ describe('queued turns from the record', () => {
     r.unmount();
   });
 
+  it('a starting turn from the record keeps its place ahead of the queued ones when the list drops it', async () => {
+    const At: React.FC<{ queued: QueuedRow[] }> = ({ queued }) => (
+      <ConvoColumn session={session} selectedTurn={null} onSelectTurn={() => {}} agents={SAVED} onSend={async () => undefined} pending={[]} onPending={() => {}} queuedTurns={queued} keyed />
+    );
+    const b = { id: 't_b', prompt: 'second', ahead: 1 };
+    const r = await render(<At queued={[{ id: 't_a', prompt: 'first', starting: true }, b]} />);
+    expect(prompts(r.container)).toEqual(['first', 'second']);
+    await act(async () => {
+      r.root.render(<At queued={[b]} />);
+    });
+    expect(prompts(r.container)).toEqual(['first', 'second']);
+    r.unmount();
+  });
+
+  it('a failed send the list showed starting, found by its key, stays that turn when the list drops it', async () => {
+    const failed: Pending = { key: 'k9', prompt: 'my words', turnsAtSend: 0, state: 'failed', error: 'the answer did not come back' };
+    const At: React.FC<{ queued: QueuedRow[] }> = ({ queued }) => (
+      <ConvoColumn session={session} selectedTurn={null} onSelectTurn={() => {}} agents={SAVED} onSend={async () => undefined} pending={[failed]} onPending={() => {}} queuedTurns={queued} onCancelQueued={async () => 'stopping'} keyed />
+    );
+    const state = (c: HTMLElement) => rows(c)[0]?.querySelector('.tb-state')?.textContent;
+    const r = await render(<At queued={[{ id: 't_k9', key: 'k9', starting: true }]} />);
+    expect(state(r.container)).toMatch(/^starting/);
+    await act(async () => {
+      r.root.render(<At queued={[]} />);
+    });
+    expect(prompts(r.container)).toEqual(['my words']);
+    expect(state(r.container)).toMatch(/^starting/);
+    expect(r.container.querySelector('.tb.pending.failed')).toBeNull();
+    expect(rows(r.container)[0].querySelector('.pend-cancel')).not.toBeNull();
+    r.unmount();
+  });
+
   it('a just-sent message is shown once: it is the record’s turn once the list has it', async () => {
     const mine: Pending = { key: 'k1', prompt: 'make it blue', turnsAtSend: 0, state: 'submitted', turn: 't_mine', ahead: 1 };
     // Before the list has it: the browser's own row only.
