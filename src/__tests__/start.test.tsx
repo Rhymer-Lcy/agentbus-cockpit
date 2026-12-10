@@ -1600,11 +1600,11 @@ describe('The prompt box', () => {
   // starts: on a large folder (a Windows drive under WSL2) that is over a
   // minute, and the API reads the turn working the whole time.
   describe('a message whose turn a runner has taken, before its start is recorded', () => {
-    const takenSvc = (mode: string | undefined, turnState: () => Record<string, unknown>, ahead?: number) => {
+    const takenSvc = (mode: string | undefined, turnState: () => Record<string, unknown>, ahead?: number, answer?: Record<string, unknown>) => {
       const svc = fakeService({
         sessions: [row('s1', { resumable: true, ...(mode ? { mode } : {}) })],
         events: { s1: oneTurn('s1', 'first') },
-        messages: (id) => json({ session: id, turn: 't_q', state: 'submitted', ...(ahead ? { ahead } : {}) }, 202),
+        messages: (id) => json({ session: id, turn: 't_q', state: 'submitted', ...(ahead ? { ahead } : {}), ...answer }, 202),
       });
       const inner = svc.fn.getMockImplementation()!;
       svc.fn.mockImplementation(async (input: string, init?: RequestInit) => {
@@ -1633,6 +1633,20 @@ describe('The prompt box', () => {
       expect(state()).toBe('starting · getting the copy ready');
       // Still the queued row, with Cancel: the turn has not started in the record.
       expect(r.container.querySelector('.tb.pending.queued .pend-cancel')).not.toBeNull();
+      r.unmount();
+    });
+
+    it('a message the running turn did not take says why it waits, then starting once a runner takes its turn', async () => {
+      vi.useFakeTimers();
+      let taken = false;
+      const r = await send(takenSvc('copy', () => ({ state: taken ? 'working' : 'submitted' }), undefined, { message: 'm_q', steer: 'too_long' }));
+      const state = stateOf(r);
+      expect(state()).toBe('submitted · Too long to give the running turn, so this one runs after it.');
+      taken = true;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5500);
+      });
+      expect(state()).toBe('starting · getting the copy ready');
       r.unmount();
     });
 

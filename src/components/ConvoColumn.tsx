@@ -1543,7 +1543,8 @@ export const ConvoColumn: React.FC<ConvoColumnProps> = ({
               ? STATE.sending
               : p.state === 'pending'
                 ? 'sent to the running turn'
-              : p.state === 'submitted' && notSteeredLine(p.steer, ownHarness)
+              : // Why the message waits, until a runner takes its turn: then it is starting.
+                p.state === 'submitted' && !p.starting && notSteeredLine(p.steer, ownHarness)
                 ? `${STATE.submitted} · ${notSteeredLine(p.steer, ownHarness)}`
               : p.state === 'submitted'
                 ? p.starting
