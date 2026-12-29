@@ -2,10 +2,10 @@
 // The conversation shows the session's queued turns from the record (the turn
 // list, queued first), whoever asked for them, merged with the browser's own
 // just-sent messages by turn id, with Edit and Cancel on each.
-import { act } from 'react';
+import { act, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
-import { ConvoColumn, Pending, TOO_LATE } from '../components/ConvoColumn';
+import { ConvoColumn, Pending, QueuedRow, TOO_LATE } from '../components/ConvoColumn';
 import { createEmptyUsage, neverStarted } from '../data/turns';
 import { ApiTurn, QueueSource } from '../data/jobs';
 import { queueView } from '../data/useJobs';
@@ -31,6 +31,55 @@ describe('queued turns from the record', () => {
     const r = await render(<Column queued={[{ id: 't_other', prompt: 'review this from my phone', ahead: 1 }]} />);
     expect(prompts(r.container)).toEqual(['review this from my phone']);
     expect(rows(r.container)[0].querySelector('.tb-state')!.textContent).toBe('submitted · runs after the working turn');
+    r.unmount();
+  });
+
+  it('a message the list showed starting keeps saying so when the list drops it, until the session lists its turn', async () => {
+    // The caller keeps the messages, as the app does, so what the column stores
+    // outlives a render.
+    const mine: Pending = { key: 'k1', prompt: 'make it blue', turnsAtSend: 0, state: 'submitted', turn: 't_mine', ahead: 1 };
+    const Kept: React.FC<{ queued: QueuedRow[] }> = ({ queued }) => {
+      const [pending, setPending] = useState<Pending[]>([mine]);
+      return (
+        <ConvoColumn session={session} selectedTurn={null} onSelectTurn={() => {}} agents={SAVED} onSend={async () => undefined} pending={pending} onPending={(u) => setPending(u)} queuedTurns={queued} keyed />
+      );
+    };
+    const state = (c: HTMLElement) => rows(c)[0]?.querySelector('.tb-state')?.textContent;
+    const r = await render(<Kept queued={[{ id: 't_mine', ahead: 1 }]} />);
+    expect(state(r.container)).toBe('submitted · runs after the working turn');
+    // A runner took it: the list reads it working, with no start yet.
+    await act(async () => {
+      r.root.render(<Kept queued={[{ id: 't_mine', starting: true }]} />);
+    });
+    expect(state(r.container)).toMatch(/^starting/);
+    // Its start is recorded, so the list no longer shows it among the turns that
+    // have not started; the session's turns have not been read again yet.
+    await act(async () => {
+      r.root.render(<Kept queued={[]} />);
+    });
+    expect(state(r.container)).toMatch(/^starting/);
+    r.unmount();
+  });
+
+  it('starting takes precedence over waitWhy and notBefore once a runner has the turn', async () => {
+    const mine: Pending = { key: 'k1', prompt: 'run now', turnsAtSend: 0, state: 'submitted', turn: 't_mine' };
+    const future = new Date(Date.now() + 60_000).toISOString();
+    const r = await render(
+      <ConvoColumn
+        session={session}
+        selectedTurn={null}
+        onSelectTurn={() => {}}
+        agents={SAVED}
+        onSend={async () => undefined}
+        pending={[mine]}
+        onPending={() => {}}
+        queuedTurns={[{ id: 't_mine', waitWhy: 'Waiting for the machine to finish its turns.', notBefore: future, starting: true }]}
+        keyed
+      />
+    );
+    const state = rows(r.container)[0].querySelector('.tb-state')!;
+    expect(state.textContent).toBe('starting');
+    expect(state.classList.contains('whole')).toBe(false);
     r.unmount();
   });
 
@@ -96,6 +145,31 @@ describe('queued turns from the record', () => {
     await click(rows(r.container)[0].querySelector('.pend-cancel'));
     await flush();
     expect(lr.source.stopTurn).toHaveBeenCalledWith('Tq');
+    r.unmount();
+  });
+
+  it('through the app: a turn of the shown session that a runner has taken but not started stays in the queue, starting', async () => {
+    vi.useFakeTimers();
+    const lr = liveReplay(
+      [
+        ev({ session: 'p', kind: 'session.registered', agent: 'claude', folder: '/w' }),
+        ev({ session: 'p', kind: 'turn.started', turn: 'T1', exchange: 'x1', text: 'first', agent: 'claude', agent_id: 'claude', folder: '/w' }),
+        ev({ session: 'p', kind: 'model.requested', turn: 'T1', exchange: 'x1' }),
+        ev({ session: 'p', kind: 'model.responded', turn: 'T1', exchange: 'x1', status: 200, text: 'done' }),
+        ev({ session: 'p', kind: 'run.ended', turn: 'T1' }),
+      ],
+      { listAgents: async () => SAVED, getTurnText: async () => ({ prompt: 'asked by another agent' }) }
+    );
+    // The list shows a turn that has not started: queued, then taken by a
+    // runner that gets it ready (working, no start recorded).
+    const asked: ApiTurn = { id: 'Tq', session: 'p', agent: 'claude', agent_id: 'claude', folder: '/w', state: 'submitted', ahead: 1, asked: '2026-12-01T10:00:00Z', origin: { kind: 'asked', session: 'o', turn: 'To' } };
+    let list: ApiTurn[] = [asked];
+    const queue: QueueSource = { address: 'http://cockpit.test', pollMs: 10, listTurns: async () => list, stop: async () => {} };
+    const r = await render(<App dataSource={lr.source} queue={queue} />);
+    await untilAdvanced(() => shownSession(r.container) === 'p' && rows(r.container).length === 1, 'the queued turn', queue.pollMs!);
+    list = [{ ...asked, state: 'working', ahead: undefined, started_seq: 0 }];
+    await untilAdvanced(() => rows(r.container)[0]?.querySelector('.tb-state')?.textContent?.startsWith('starting') === true, 'the turn starting', queue.pollMs!);
+    expect(prompts(r.container)).toEqual(['asked by another agent']);
     r.unmount();
   });
 

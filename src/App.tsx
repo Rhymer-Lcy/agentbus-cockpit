@@ -47,7 +47,7 @@ import { goesWith, runningAsks, sessionTitle, startedByYou, workTree } from './d
 import { turnAtWork, turnOver } from './data/turnState';
 import { refreshNow } from './utils/useNow';
 import { versionLabel } from './utils/format';
-import { QueueSource } from './data/jobs';
+import { QueueSource, takenNotStarted } from './data/jobs';
 import { listsOf, useListFeed, useListRead } from './data/listEvents';
 import { machineName, manyMachines } from './data/machines';
 import { agentHome } from './data/agentHome';
@@ -576,11 +576,13 @@ const Screens: React.FC<AppProps & { page: Page; goPage: (to: Page, hash?: strin
     return { ask };
   };
   // A session's queued turns, from the turn list already read
-  // (queued ones come first): whoever asked for them. The list carries
-  // no prompt, so each turn's text is read once, as any turn's text is.
+  // (queued ones come first): whoever asked for them, with any a runner
+  // has taken but not started. The list carries no prompt, so each turn's
+  // text is read once, as any turn's text is.
   // null: its read failed, and is tried again.
   const [queuedTexts, setQueuedTexts] = useState<Record<string, string | null>>({});
-  const queuedOf = (session: string | null) => (queueView && session ? queueView.ofSession(session) : []).filter((t) => t.state === 'submitted');
+  const queuedOf = (session: string | null) =>
+    (queueView && session ? queueView.ofSession(session) : []).filter((t) => t.state === 'submitted' || takenNotStarted(t));
   // Read for the session on screen and the one picked.
   const queuedKeys = [...new Set([shownId, selectedSessionId])].flatMap((s) => queuedOf(s).map((t) => `${s}\n${t.id}`)).join(',');
   const queuedRead = useRef<Set<string>>(new Set());
@@ -614,7 +616,19 @@ const Screens: React.FC<AppProps & { page: Page; goPage: (to: Page, hash?: strin
     }
   }, [dataSource, queuedKeys, textRetry]);
   const queuedRows: QueuedRow[] | undefined = queueView
-    ? queuedOf(shownId).map((t) => ({ id: t.id, key: t.idempotency_key, agent: t.agent_id ?? t.agent, ahead: t.ahead, notBefore: t.not_before, waitWhy: t.wait_why, retry: t.origin?.kind === 'retry', prompt: queuedTexts[`${shownId}\n${t.id}`] ?? undefined, byOthers: !!t.origin, origin: turnOrigin(t.origin) }))
+    ? queuedOf(shownId).map((t) => ({
+        id: t.id,
+        key: t.idempotency_key,
+        agent: t.agent_id ?? t.agent,
+        ahead: t.ahead,
+        notBefore: t.not_before,
+        waitWhy: t.wait_why,
+        retry: t.origin?.kind === 'retry',
+        prompt: queuedTexts[`${shownId}\n${t.id}`] ?? undefined,
+        byOthers: !!t.origin,
+        origin: turnOrigin(t.origin),
+        starting: takenNotStarted(t) || undefined,
+      }))
     : undefined;
   const queuedTold = !dataSource.getTurnText || queuedOf(selectedSessionId).every((t) => queuedTexts[`${selectedSessionId}\n${t.id}`] !== undefined);
   const loading = allSessions === null;
