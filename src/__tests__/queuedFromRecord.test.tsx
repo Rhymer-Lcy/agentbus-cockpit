@@ -3,7 +3,7 @@
 // list, queued first), whoever asked for them, merged with the browser's own
 // just-sent messages by turn id, with Edit and Cancel on each.
 import { act, useState } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { ConvoColumn, Pending, QueuedRow, TOO_LATE } from '../components/ConvoColumn';
 import { createEmptyUsage, neverStarted } from '../data/turns';
@@ -186,6 +186,100 @@ describe('queued turns from the record', () => {
   };
   // The queue is read every pollMs (10) of the test's clock.
   const wait = (ok: () => boolean, what: string) => untilAdvanced(ok, what, 10);
+
+  // A turn the list showed starting, asked from elsewhere, once the list reads
+  // it otherwise. The session's turns are read again only on its events, so the
+  // app decides from the list: started, the row stays until the session lists
+  // the turn; ended before it started, the row goes.
+  describe('through the app: a turn the list showed starting, after the list moves on', () => {
+    beforeEach(() => vi.useFakeTimers());
+    const asked: ApiTurn = { id: 'Tz', session: 'p', agent: 'claude', agent_id: 'claude', folder: '/w', state: 'working', started_seq: 0, asked: '2026-12-01T10:00:00Z', origin: { kind: 'asked', session: 'o', turn: 'To' } };
+    const startingIn = async (also: ApiTurn[] = []) => {
+      const lr = twoSessions({ getTurnText: async (_s: string, id: string) => ({ prompt: id === 'Tz' ? 'asked by another agent' : `text of ${id}` }) });
+      const box = { list: [asked, ...also] as ApiTurn[] };
+      const queue: QueueSource = { address: 'http://cockpit.test', pollMs: 10, listTurns: async () => box.list, stop: async () => {} };
+      const r = await render(<App dataSource={lr.source} queue={queue} />);
+      await wait(() => !!r.container.querySelector('#sessions [data-session="p"]'), 'the session row');
+      await click(r.container.querySelector('#sessions [data-session="p"]'));
+      const state = () => rows(r.container)[0]?.querySelector('.tb-state')?.textContent ?? '';
+      await wait(() => shownSession(r.container) === 'p' && state().startsWith('starting'), 'the turn starting');
+      return { r, box, state, lr };
+    };
+
+    it('started, with a turn asked after it still queued: it stays first', async () => {
+      const later: ApiTurn = { id: 'Ty', session: 'p', agent: 'claude', agent_id: 'claude', folder: '/w', state: 'submitted', ahead: 1, asked: '2026-12-01T10:01:00Z' };
+      const { r, box } = await startingIn([later]);
+      await wait(() => prompts(r.container).length === 2, 'both rows');
+      box.list = [later, { ...asked, started_seq: 7 }];
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      expect(prompts(r.container)).toEqual(['asked by another agent', 'text of Ty']);
+      r.unmount();
+    });
+
+    it('stopped before it started: the row goes, and the session’s turns are read again for its record', async () => {
+      const { r, box, lr } = await startingIn();
+      const reads = vi.spyOn(lr.source, 'getTurns');
+      box.list = [{ ...asked, state: 'canceled', started_seq: 0 }];
+      await wait(() => rows(r.container).length === 0, 'the row gone');
+      await wait(() => reads.mock.calls.some(([id]) => id === 'p'), 'the session read again');
+      r.unmount();
+    });
+
+    it('failed before it started: the row goes, and the session’s turns are read again for its record', async () => {
+      const { r, box, lr } = await startingIn();
+      const reads = vi.spyOn(lr.source, 'getTurns');
+      box.list = [{ ...asked, state: 'failed', started_seq: 0, error: 'copy failed' }];
+      await wait(() => rows(r.container).length === 0, 'the row gone');
+      await wait(() => reads.mock.calls.some(([id]) => id === 'p'), 'the session read again');
+      r.unmount();
+    });
+
+    it('dropped from the turn list: no row is left stuck', async () => {
+      const { r, box } = await startingIn();
+      box.list = [];
+      await wait(() => rows(r.container).length === 0, 'the row gone');
+      r.unmount();
+    });
+
+    it('started and ended before the session lists it: no row is left', async () => {
+      const { r, box } = await startingIn();
+      box.list = [{ ...asked, started_seq: 7 }];
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30);
+      });
+      expect(rows(r.container).length).toBe(1);
+      box.list = [{ ...asked, state: 'completed', started_seq: 7 }];
+      await wait(() => rows(r.container).length === 0, 'the row gone');
+      r.unmount();
+    });
+
+    it('started, before the session lists it: the row stays, starting', async () => {
+      const { r, box, state } = await startingIn();
+      box.list = [{ ...asked, started_seq: 7 }];
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      expect(prompts(r.container)).toEqual(['asked by another agent']);
+      expect(state()).toMatch(/^starting/);
+      r.unmount();
+    });
+
+    it('started, and the person looks at another session and back: the row is still there', async () => {
+      const { r, box, state } = await startingIn();
+      box.list = [{ ...asked, started_seq: 7 }];
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30);
+      });
+      await click(r.container.querySelector('#sessions [data-session="q"]'));
+      await wait(() => shownSession(r.container) === 'q', 'q shown');
+      await click(r.container.querySelector('#sessions [data-session="p"]'));
+      await wait(() => shownSession(r.container) === 'p' && rows(r.container).length > 0, 'p with the row');
+      expect(state()).toMatch(/^starting/);
+      r.unmount();
+    });
+  });
 
   it('while another session loads, the conversation on screen shows only its own queued turns, and Cancel and the prompt read stay with it', async () => {
     vi.useFakeTimers();
